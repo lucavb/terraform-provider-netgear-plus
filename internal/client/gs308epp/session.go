@@ -25,6 +25,8 @@ const (
 	endpointLoginCGI           = "/login.cgi"
 	endpointLogoutCGI          = "/logout.cgi"
 	endpointDashboardCGI       = "/dashboard.cgi"
+	endpointPortStatusCGI      = "/port_status.cgi"
+	endpointPoEPortConfigCGI   = "/PoEPortConfig.cgi"
 	endpointVLANCGI            = "/vlan.cgi"
 	endpoint8021QAdvancedCGI   = "/8021qAdvanced.cgi"
 	endpointPortPVIDCGI        = "/portPVID.cgi"

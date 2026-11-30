@@ -87,6 +87,7 @@ type fakeSwitch struct {
 	actions  []string
 	dashHTML string
 	vlanHTML string
+	poeHTML  string
 }
 
 func (f *fakeSwitch) handler() http.Handler {
@@ -142,6 +143,36 @@ func (f *fakeSwitch) handler() http.Handler {
 			return
 		}
 		f.actions = append(f.actions, "pvid:"+r.Form.Get("PORT")+":"+r.Form.Get("PVID"))
+		_, _ = w.Write([]byte("SUCCESS"))
+	})
+	mux.HandleFunc("/port_status.cgi", func(w http.ResponseWriter, r *http.Request) {
+		if !f.isAuthed(r) {
+			_, _ = w.Write([]byte(`<script>top.location.href = "/login.cgi";</script>`))
+			return
+		}
+		_ = r.ParseForm()
+		if r.Form.Get("hash") != f.hash {
+			_, _ = w.Write([]byte("CHECK HASH FAILED"))
+			return
+		}
+		f.actions = append(f.actions, "port_status:SPEED="+r.Form.Get("SPEED")+":FLOW="+r.Form.Get("FLOW_CONTROL")+":IN="+r.Form.Get("IngressRate")+":EG="+r.Form.Get("EgressRate"))
+		_, _ = w.Write([]byte("SUCCESS"))
+	})
+	mux.HandleFunc("/PoEPortConfig.cgi", func(w http.ResponseWriter, r *http.Request) {
+		if !f.isAuthed(r) {
+			_, _ = w.Write([]byte(`<script>top.location.href = "/login.cgi";</script>`))
+			return
+		}
+		if r.Method == http.MethodGet {
+			_, _ = w.Write([]byte(f.poeHTML))
+			return
+		}
+		_ = r.ParseForm()
+		if r.Form.Get("hash") != f.hash {
+			_, _ = w.Write([]byte("CHECK HASH FAILED"))
+			return
+		}
+		f.actions = append(f.actions, "poe:"+r.Form.Get("portID")+":ADMIN="+r.Form.Get("ADMIN_MODE")+":PRIO="+r.Form.Get("PORT_PRIO")+":LIM="+r.Form.Get("POW_LIMT"))
 		_, _ = w.Write([]byte("SUCCESS"))
 	})
 	return mux
@@ -256,4 +287,92 @@ func TestLiveReadOnly(t *testing.T) {
 		t.Fatalf("ReadVLANState() error = %v", err)
 	}
 	t.Logf("VLANState: portCount=%d vlans=%d pvids=%v", state.PortCount, len(state.VLANs), state.PVIDs)
+
+	ports, err := drv.ReadPortConfigs(ctx)
+	if err != nil {
+		t.Fatalf("ReadPortConfigs() error = %v", err)
+	}
+	t.Logf("PortConfigs: count=%d port1=%+v", len(ports), ports[1])
+
+	poe, err := drv.ReadPoEConfigs(ctx)
+	if err != nil {
+		t.Fatalf("ReadPoEConfigs() error = %v", err)
+	}
+	t.Logf("PoEConfigs: count=%d port1=%+v", len(poe), poe[1])
+}
+
+func TestPortAndPoEParseAndApply(t *testing.T) {
+	dashHTML := mustReadFixture(t, "dashboard.html")
+	poeHTML := mustReadFixture(t, "poe_port_config.html")
+	hash, err := parseSessionHash(dashHTML)
+	if err != nil {
+		t.Fatalf("parseSessionHash() error = %v", err)
+	}
+
+	fake := &fakeSwitch{
+		password: "secret",
+		rand:     "123456789",
+		sid:      "TESTSID",
+		hash:     hash,
+		dashHTML: dashHTML,
+		poeHTML:  poeHTML,
+	}
+	srv := httptest.NewServer(fake.handler())
+	defer srv.Close()
+
+	drv, err := New(srv.URL, "secret", 5, 0)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ctx := context.Background()
+
+	ports, err := drv.ReadPortConfigs(ctx)
+	if err != nil {
+		t.Fatalf("ReadPortConfigs() error = %v", err)
+	}
+	if len(ports) != 8 || !ports[1].Enabled || ports[1].FlowControl || ports[1].IngressRate != "none" {
+		t.Fatalf("unexpected port 1 config: %+v", ports[1])
+	}
+
+	// Modify only port 3 (flow control + 100m -> 128m).
+	ports[3] = PortConfig{
+		Port:        3,
+		Enabled:     true,
+		FlowControl: true,
+		IngressRate: "128m",
+		EgressRate:  "64m",
+	}
+	if err := drv.ApplyPortConfigs(ctx, ports); err != nil {
+		t.Fatalf("ApplyPortConfigs() error = %v", err)
+	}
+
+	poe, err := drv.ReadPoEConfigs(ctx)
+	if err != nil {
+		t.Fatalf("ReadPoEConfigs() error = %v", err)
+	}
+	if len(poe) != 8 || !poe[1].Enabled || poe[1].PowerMode != "802.3at" || poe[1].PowerLimit != 30.0 {
+		t.Fatalf("unexpected poe port 1 config: %+v", poe[1])
+	}
+
+	// Modify only port 5 (disable PoE, high priority, 15.4W limit).
+	poe[5] = PoEPortConfig{
+		Port:           5,
+		Enabled:        false,
+		Priority:       "high",
+		PowerMode:      "802.3at",
+		PowerLimitType: "user",
+		PowerLimit:     15.4,
+		DetectionType:  "ieee802",
+	}
+	if err := drv.ApplyPoEConfigs(ctx, poe); err != nil {
+		t.Fatalf("ApplyPoEConfigs() error = %v", err)
+	}
+
+	joined := strings.Join(fake.actions, "\n")
+	if !strings.Contains(joined, "port_status:SPEED=1:FLOW=1:IN=10:EG=9") {
+		t.Errorf("expected port 3 update, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "poe:4:ADMIN=0:PRIO=2:LIM=15.4") {
+		t.Errorf("expected poe port 5 (portID=4) update, got:\n%s", joined)
+	}
 }

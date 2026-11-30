@@ -247,6 +247,7 @@ func (p *netgearPlusProvider) Resources(_ context.Context) []func() resource.Res
 	return []func() resource.Resource{
 		NewVLANStateResource,
 		NewPortConfigResource,
+		NewPoEConfigResource,
 		NewSwitchSettingsResource,
 		NewPortBasedVLANResource,
 	}
