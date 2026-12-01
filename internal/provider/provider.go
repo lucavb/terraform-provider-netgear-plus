@@ -132,9 +132,9 @@ func (p *netgearPlusProvider) Schema(_ context.Context, _ provider.SchemaRequest
 			},
 			"model": pschema.StringAttribute{
 				Optional:    true,
-				Description: "Switch model to bind to: 'gs108ev3' (Plus line, HTTP web UI + NSDP v2) or 'gs108tv2' (GS108Tv2/GS110TPv2-class FASTPATH line). On 'gs108tv2' VLAN state management and the config backup run over the switch's text-config channel (FASTPATH startup-config save/restore) — set `host` for those; identity facts (switch name, serial number) are still NSDP v1 only and require agent_mac.",
+				Description: "Switch model to bind to: 'gs108ev3' (Plus line, HTTP web UI + NSDP v2), 'gs308epp' (8-port PoE+ Plus line, HTTP web UI), or 'gs108tv2' (GS108Tv2/GS110TPv2-class FASTPATH line). On 'gs108tv2' VLAN state management and the config backup run over the switch's text-config channel (FASTPATH startup-config save/restore) — set `host` for those; identity facts (switch name, serial number) are still NSDP v1 only and require agent_mac.",
 				Validators: []validator.String{
-					stringvalidator.OneOf(client.ModelGS108Ev3, client.ModelGS108Tv2),
+					stringvalidator.OneOf(client.ModelGS108Ev3, client.ModelGS108Tv2, client.ModelGS308EPP),
 				},
 			},
 			"request_timeout": pschema.Int64Attribute{

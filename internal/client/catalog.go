@@ -6,11 +6,15 @@ import (
 	"time"
 
 	"github.com/lucavb/terraform-provider-netgear-plus/internal/client/gs108ev3"
+	"github.com/lucavb/terraform-provider-netgear-plus/internal/client/gs308epp"
 )
 
 const (
 	// ModelGS108Ev3 is the only explicitly supported v0.1.0 model.
 	ModelGS108Ev3 = "gs108ev3"
+
+	// ModelGS308EPP is the 8-port PoE+ Smart Managed Plus line (CGI web UI).
+	ModelGS308EPP = "gs308epp"
 
 	// ModelGS108Tv2 is the GS108Tv2/GS110TPv2-class "ProSAFE Smart
 	// Managed" family running FASTPATH firmware (e.g. v5.4.2.36,
@@ -49,6 +53,8 @@ func NewDriver(cfg Config) (Driver, error) {
 	switch modelName {
 	case ModelGS108Ev3:
 		return gs108ev3.New(cfg.Host, cfg.Password, cfg.RequestTimeout, cfg.RequestSpacing)
+	case ModelGS308EPP:
+		return gs308epp.New(cfg.Host, cfg.Password, cfg.RequestTimeout, cfg.RequestSpacing)
 	default:
 		return nil, fmt.Errorf("unsupported model %q", cfg.Model)
 	}
