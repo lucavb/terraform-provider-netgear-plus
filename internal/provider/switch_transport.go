@@ -2,8 +2,11 @@ package provider
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"github.com/lucavb/terraform-provider-netgear-plus/internal/client"
+	"github.com/lucavb/terraform-provider-netgear-plus/internal/client/gs308epp"
 	"github.com/lucavb/terraform-provider-netgear-plus/internal/model"
 )
 
@@ -109,4 +112,47 @@ func (t httpSwitchTransport) ReadVLANState(ctx context.Context) (model.VLANState
 
 func (t httpSwitchTransport) ApplyVLANState(ctx context.Context, desired model.VLANState) error {
 	return t.driver.ApplyVLANState(ctx, desired)
+}
+
+type httpPortPoEDriver interface {
+	ReadPortConfigs(ctx context.Context) (map[int]gs308epp.PortConfig, error)
+	ApplyPortConfigs(ctx context.Context, desired map[int]gs308epp.PortConfig) error
+	ReadPoEConfigs(ctx context.Context) (map[int]gs308epp.PoEPortConfig, error)
+	ApplyPoEConfigs(ctx context.Context, desired map[int]gs308epp.PoEPortConfig) error
+}
+
+func (t httpSwitchTransport) ReadPortConfigs(ctx context.Context) (map[int]gs308epp.PortConfig, error) {
+	d, ok := t.driver.(httpPortPoEDriver)
+	if !ok {
+		return nil, fmt.Errorf("driver does not support HTTP port configuration")
+	}
+	return d.ReadPortConfigs(ctx)
+}
+
+func (t httpSwitchTransport) ApplyPortConfigs(ctx context.Context, desired map[int]gs308epp.PortConfig) error {
+	d, ok := t.driver.(httpPortPoEDriver)
+	if !ok {
+		return fmt.Errorf("driver does not support HTTP port configuration")
+	}
+	return d.ApplyPortConfigs(ctx, desired)
+}
+
+func (t httpSwitchTransport) ReadPoEConfigs(ctx context.Context) (map[int]gs308epp.PoEPortConfig, error) {
+	d, ok := t.driver.(httpPortPoEDriver)
+	if !ok {
+		return nil, fmt.Errorf("driver does not support HTTP PoE configuration")
+	}
+	return d.ReadPoEConfigs(ctx)
+}
+
+func (t httpSwitchTransport) ApplyPoEConfigs(ctx context.Context, desired map[int]gs308epp.PoEPortConfig) error {
+	d, ok := t.driver.(httpPortPoEDriver)
+	if !ok {
+		return fmt.Errorf("driver does not support HTTP PoE configuration")
+	}
+	return d.ApplyPoEConfigs(ctx, desired)
+}
+
+func (d *providerData) isGS308EPPModel() bool {
+	return d != nil && strings.EqualFold(strings.TrimSpace(d.config.Model), client.ModelGS308EPP)
 }

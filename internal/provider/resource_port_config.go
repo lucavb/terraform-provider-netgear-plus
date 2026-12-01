@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/lucavb/terraform-provider-netgear-plus/internal/client/gs108tv2"
+	"github.com/lucavb/terraform-provider-netgear-plus/internal/client/gs308epp"
 	"github.com/lucavb/terraform-provider-netgear-plus/internal/nsdp"
 )
 
@@ -229,6 +230,11 @@ func (r *portConfigResource) Read(ctx context.Context, req resource.ReadRequest,
 		return
 	}
 
+	if r.data.isGS308EPPModel() && r.data.agentMAC == "" {
+		r.readGS308EPP(ctx, current, &resp.State, &resp.Diagnostics)
+		return
+	}
+
 	if err := withNSDPClient(ctx, r.data, func(c nsdpClient) error {
 		if err := nsdpV1Guard(c, "Port configuration management"); err != nil {
 			return err
@@ -309,6 +315,11 @@ func (r *portConfigResource) apply(ctx context.Context, plan portConfigResourceM
 	// fires on this model).
 	if r.data.isGS108Tv2Model() {
 		r.applyTextcfg(ctx, plan, target, diags)
+		return
+	}
+
+	if r.data.isGS308EPPModel() && r.data.agentMAC == "" {
+		r.applyGS308EPP(ctx, plan, target, diags)
 		return
 	}
 
@@ -1190,4 +1201,130 @@ func describeTextPortSettingsDrift(desired, actual map[int]gs108tv2.PortSettings
 		return "identical"
 	}
 	return strings.Join(deltas, "; ")
+}
+
+type gs308eppPortTransport interface {
+	ReadPortConfigs(context.Context) (map[int]gs308epp.PortConfig, error)
+	ApplyPortConfigs(context.Context, map[int]gs308epp.PortConfig) error
+}
+
+func (r *portConfigResource) readGS308EPP(ctx context.Context, current portConfigResourceModel, target *tfsdk.State, diags *diag.Diagnostics) {
+	if err := withSwitchTransport(ctx, r.data, func(transport switchTransport) error {
+		portTransport, ok := transport.(gs308eppPortTransport)
+		if !ok {
+			return fmt.Errorf("gs308epp transport does not support port configuration")
+		}
+		actual, err := portTransport.ReadPortConfigs(ctx)
+		if err != nil {
+			return operationError("Read port configuration failed", err)
+		}
+
+		id := current.ID
+		if id.IsNull() || id.IsUnknown() || strings.TrimSpace(id.ValueString()) == "" {
+			id = types.StringValue(transport.ResourceID())
+		}
+
+		configs, err := gs308eppPortConfigsToModel(actual)
+		if err != nil {
+			return operationError("Convert port configuration failed", err)
+		}
+		readState, err := flattenPortConfigs(configs, id)
+		if err != nil {
+			return operationError("Flatten port configuration failed", err)
+		}
+		readState.RebootToApply = current.RebootToApply
+		readState.ChangesPending = current.ChangesPending
+
+		diags.Append(target.Set(ctx, &readState)...)
+		return nil
+	}); err != nil {
+		addNSDPOperationError(diags, err)
+	}
+}
+
+func (r *portConfigResource) applyGS308EPP(ctx context.Context, plan portConfigResourceModel, target *tfsdk.State, diags *diag.Diagnostics) {
+	desired, err := expandPortConfigs(ctx, plan)
+	if err != nil {
+		diags.AddError("Invalid port configuration", err.Error())
+		return
+	}
+
+	httpDesired := make(map[int]gs308epp.PortConfig, portConfigPortCount)
+	for port, cfg := range desired {
+		if cfg.QoSPriority != nsdp.QoSPriority(4) {
+			diags.AddError(
+				"Unsupported qos_priority for gs308epp",
+				fmt.Sprintf("Port %d sets qos_priority != %q, which is not yet wired on the gs308epp HTTP driver.", port, defaultPortQoSPriority),
+			)
+			return
+		}
+		inStr, err := bandwidthLimitToString(cfg.IngressRate)
+		if err != nil {
+			diags.AddError("Invalid ingress_rate", err.Error())
+			return
+		}
+		egStr, err := bandwidthLimitToString(cfg.EgressRate)
+		if err != nil {
+			diags.AddError("Invalid egress_rate", err.Error())
+			return
+		}
+		httpDesired[port] = gs308epp.PortConfig{
+			Port:        port,
+			Enabled:     cfg.Enabled,
+			FlowControl: cfg.FlowControl,
+			IngressRate: inStr,
+			EgressRate:  egStr,
+		}
+	}
+
+	if err := withSwitchTransport(ctx, r.data, func(transport switchTransport) error {
+		portTransport, ok := transport.(gs308eppPortTransport)
+		if !ok {
+			return fmt.Errorf("gs308epp transport does not support port configuration")
+		}
+		if err := portTransport.ApplyPortConfigs(ctx, httpDesired); err != nil {
+			return operationError("Apply port configuration failed", err)
+		}
+		verified, err := portTransport.ReadPortConfigs(ctx)
+		if err != nil {
+			return operationError("Read back port configuration failed", err)
+		}
+		configs, err := gs308eppPortConfigsToModel(verified)
+		if err != nil {
+			return operationError("Convert verified port configuration failed", err)
+		}
+		nextState, err := flattenPortConfigs(configs, types.StringValue(transport.ResourceID()))
+		if err != nil {
+			return operationError("Flatten verified port configuration failed", err)
+		}
+		nextState.RebootToApply = plan.RebootToApply
+		nextState.ChangesPending = types.BoolValue(false)
+		diags.Append(target.Set(ctx, &nextState)...)
+		return nil
+	}); err != nil {
+		addNSDPOperationError(diags, err)
+	}
+}
+
+func gs308eppPortConfigsToModel(in map[int]gs308epp.PortConfig) (map[int]portConfig, error) {
+	out := make(map[int]portConfig, len(in))
+	for port, cfg := range in {
+		inLimit, err := bandwidthLimitFromString(cfg.IngressRate, port, "ingress_rate")
+		if err != nil {
+			return nil, err
+		}
+		egLimit, err := bandwidthLimitFromString(cfg.EgressRate, port, "egress_rate")
+		if err != nil {
+			return nil, err
+		}
+		out[port] = portConfig{
+			Port:        port,
+			Enabled:     cfg.Enabled,
+			FlowControl: cfg.FlowControl,
+			QoSPriority: nsdp.QoSPriority(4),
+			IngressRate: inLimit,
+			EgressRate:  egLimit,
+		}
+	}
+	return out, nil
 }
